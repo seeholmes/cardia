@@ -419,6 +419,11 @@
     color: var(--accent);
   }
 
+  .btn-import:hover {
+    border-color: var(--accent3);
+    color: var(--accent3);
+  }
+
   .filter-row {
     display: flex;
     gap: 10px;
@@ -686,7 +691,12 @@
     <div>
       <div class="table-header">
         <div class="section-label" style="margin-bottom:0; flex:1">History</div>
-        <button class="btn-export" onclick="exportCSV()">↓ Export CSV</button>
+        <div style="display:flex;gap:6px;">
+          <input type="file" id="import-file-input" accept=".csv,.json" style="display:none" onchange="importFile(event)">
+          <button class="btn-export btn-import" onclick="document.getElementById('import-file-input').click()">↑ Import</button>
+          <button class="btn-export" onclick="exportCSV()">↓ Export CSV</button>
+          <button class="btn-export" onclick="exportJSON()">↓ Backup JSON</button>
+        </div>
       </div>
       <div class="filter-row">
         <select id="filter-year" onchange="renderTable()">
@@ -1285,6 +1295,92 @@ function exportCSV() {
   a.download = `bp_export_${new Date().toISOString().slice(0,10)}.csv`;
   a.click();
   showToast(`↓ Exported ${rows.length} readings`);
+}
+
+// ── JSON EXPORT ──
+function exportJSON() {
+  const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `bp_backup_${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  showToast(`↓ Backed up ${data.length} readings`);
+}
+
+// ── IMPORT ──
+function importFile(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = '';
+  const reader = new FileReader();
+  reader.onload = e => {
+    const text = e.target.result;
+    if (file.name.endsWith('.json')) {
+      importJSON(text);
+    } else {
+      importCSV(text);
+    }
+  };
+  reader.readAsText(file);
+}
+
+function importCSV(text) {
+  const lines = text.trim().split('\n');
+  if (lines.length < 2) { showToast('⚠ Empty or invalid CSV.', true); return; }
+  // Skip header row; columns: Date,Systolic,Diastolic,Pulse,MAP,Category,Notes
+  const existing = new Set(data.map(r => `${r.date}|${r.sys}|${r.dia}`));
+  let added = 0, skipped = 0;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    // Handle quoted fields
+    const cols = line.match(/(".*?"|[^,]+|(?<=,)(?=,)|(?<=,)$|^(?=,))/g) || line.split(',');
+    const dateVal = (cols[0] || '').replace(/"/g,'').trim();
+    const sys = parseInt(cols[1]);
+    const dia = parseInt(cols[2]);
+    const pulse = cols[3] ? parseInt(cols[3]) : null;
+    const note = (cols[6] || '').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
+    if (!dateVal || isNaN(sys) || isNaN(dia)) { skipped++; continue; }
+    if (sys < 60 || sys > 250 || dia < 40 || dia > 150) { skipped++; continue; }
+    const key = `${dateVal}|${sys}|${dia}`;
+    if (existing.has(key)) { skipped++; continue; }
+    existing.add(key);
+    data.push({ id: Date.now() + added, date: dateVal, sys, dia, pulse: isNaN(pulse) ? null : pulse, note });
+    added++;
+  }
+  if (added === 0) {
+    showToast(`⚠ No new readings found (${skipped} skipped).`, true);
+    return;
+  }
+  data.sort((a, b) => a.date.localeCompare(b.date));
+  saveData();
+  refresh();
+  showToast(`↑ Imported ${added} readings${skipped ? ` (${skipped} skipped)` : ''}`);
+}
+
+function importJSON(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch(e) { showToast('⚠ Invalid JSON file.', true); return; }
+  if (!Array.isArray(parsed)) { showToast('⚠ JSON must be an array of readings.', true); return; }
+  const existing = new Set(data.map(r => `${r.date}|${r.sys}|${r.dia}`));
+  let added = 0, skipped = 0;
+  for (const r of parsed) {
+    if (!r.date || isNaN(r.sys) || isNaN(r.dia)) { skipped++; continue; }
+    if (r.sys < 60 || r.sys > 250 || r.dia < 40 || r.dia > 150) { skipped++; continue; }
+    const key = `${r.date}|${r.sys}|${r.dia}`;
+    if (existing.has(key)) { skipped++; continue; }
+    existing.add(key);
+    data.push({ id: Date.now() + added, date: r.date, sys: r.sys, dia: r.dia, pulse: r.pulse ?? null, note: r.note || '' });
+    added++;
+  }
+  if (added === 0) {
+    showToast(`⚠ No new readings found (${skipped} skipped).`, true);
+    return;
+  }
+  data.sort((a, b) => a.date.localeCompare(b.date));
+  saveData();
+  refresh();
+  showToast(`↑ Imported ${added} readings${skipped ? ` (${skipped} skipped)` : ''}`);
 }
 
 // ── TOAST ──
